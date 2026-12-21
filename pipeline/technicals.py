@@ -106,56 +106,12 @@ def fetch_batch(yahoo_tickers: list[str], period: str = "1y") -> dict[str, list[
     return results
 
 
-def refresh_technicals(dry_run: bool = False, limit: int | None = None) -> tuple[int, int]:
-    """Returns (fetched, universe_count) — used by _run_and_record to report
-    an accurate same-run count to task_registry, rather than re-deriving it
-    from a global MAX(date) query, which conflates this run's coverage with
-    whatever was already in the table (real bug found 2026-09-19 testing
-    this very wrapper — a 30-ticker test run reported "6/30" because most of
-    the 30 test tickers' prices.date already matched an earlier fuller run's
-    MAX(date) from other tickers).
+def _build_rows(universe_rows: list[dict], fx: dict, bars_by_yahoo: dict[str, list[dict]],
+                fetched_at: str) -> tuple[list[dict], list[dict], int]:
+    """Indicators + prices rows + data_quality rows for each universe row.
+    Shared by the full daily refresh and refresh_subset(). Returns
+    (price_rows, dq_rows, skipped_no_data).
     """
-    client = db.get_client()
-    try:
-        universe_rows = db.query(
-            client,
-            "SELECT ticker, exchange, yahoo_ticker, currency FROM universe "
-            "WHERE active = 1 AND yahoo_ticker IS NOT NULL;",
-        )
-    finally:
-        client.close()
-
-    if limit:
-        universe_rows = universe_rows[:limit]
-    print(f"Universe rows to fetch: {len(universe_rows)}")
-
-    print("Fetching FX rates...")
-    fx = fetch_fx_rates()
-    print(f"FX: {fx}")
-
-    if not dry_run:
-        today_str = datetime.now(timezone.utc).date().isoformat()
-        fx_rows = [{"date": today_str, "currency": ccy, "usd_rate": rate} for ccy, rate in fx.items() if ccy != "GBX"]
-        fxc = db.get_client()
-        try:
-            db.upsert(fxc, "fx_rates", fx_rows)
-        finally:
-            fxc.close()
-
-    yahoo_tickers = [r["yahoo_ticker"] for r in universe_rows]
-    bars_by_yahoo = fetch_batch(yahoo_tickers)
-
-    fetched_at = datetime.now(timezone.utc).isoformat()
-    # Real gap found 2026-09-19 (Master spec Phase 14's parallel-diff tool):
-    # ASML(EU) recorded data_quality status='ok' for 3 straight days while
-    # its actual prices.date sat stuck on the same stale bar — "got some
-    # bars from yfinance" and "got a bar for the expected trading day" are
-    # different things, and only the first was being checked. yfinance's
-    # own coverage gap for this specific ticker (not a bug in this script)
-    # meant every "successful" fetch was silently re-returning the same old
-    # close. Skipped for crypto — it trades 24/7, the US-market weekday
-    # calendar this check reuses (fetchers._expected_last_trading_day())
-    # would wrongly flag every Saturday/Sunday fetch as stale.
     expected_trading_day = _expected_last_trading_day()
     price_rows = []
     dq_rows = []
@@ -209,6 +165,60 @@ def refresh_technicals(dry_run: bool = False, limit: int | None = None) -> tuple
             "atr14": ind["atr14"] if isinstance(ind["atr14"], (int, float)) else None,
             "fetched_at": fetched_at,
         })
+    return price_rows, dq_rows, skipped_no_data
+
+
+def refresh_technicals(dry_run: bool = False, limit: int | None = None) -> tuple[int, int]:
+    """Returns (fetched, universe_count) — used by _run_and_record to report
+    an accurate same-run count to task_registry, rather than re-deriving it
+    from a global MAX(date) query, which conflates this run's coverage with
+    whatever was already in the table (real bug found 2026-09-19 testing
+    this very wrapper — a 30-ticker test run reported "6/30" because most of
+    the 30 test tickers' prices.date already matched an earlier fuller run's
+    MAX(date) from other tickers).
+    """
+    client = db.get_client()
+    try:
+        universe_rows = db.query(
+            client,
+            "SELECT ticker, exchange, yahoo_ticker, currency FROM universe "
+            "WHERE active = 1 AND yahoo_ticker IS NOT NULL;",
+        )
+    finally:
+        client.close()
+
+    if limit:
+        universe_rows = universe_rows[:limit]
+    print(f"Universe rows to fetch: {len(universe_rows)}")
+
+    print("Fetching FX rates...")
+    fx = fetch_fx_rates()
+    print(f"FX: {fx}")
+
+    if not dry_run:
+        today_str = datetime.now(timezone.utc).date().isoformat()
+        fx_rows = [{"date": today_str, "currency": ccy, "usd_rate": rate} for ccy, rate in fx.items() if ccy != "GBX"]
+        fxc = db.get_client()
+        try:
+            db.upsert(fxc, "fx_rates", fx_rows)
+        finally:
+            fxc.close()
+
+    yahoo_tickers = [r["yahoo_ticker"] for r in universe_rows]
+    bars_by_yahoo = fetch_batch(yahoo_tickers)
+
+    fetched_at = datetime.now(timezone.utc).isoformat()
+    # Real gap found 2026-09-19 (Master spec Phase 14's parallel-diff tool):
+    # ASML(EU) recorded data_quality status='ok' for 3 straight days while
+    # its actual prices.date sat stuck on the same stale bar — "got some
+    # bars from yfinance" and "got a bar for the expected trading day" are
+    # different things, and only the first was being checked. yfinance's
+    # own coverage gap for this specific ticker (not a bug in this script)
+    # meant every "successful" fetch was silently re-returning the same old
+    # close. Skipped for crypto — it trades 24/7, the US-market weekday
+    # calendar this check reuses (fetchers._expected_last_trading_day())
+    # would wrongly flag every Saturday/Sunday fetch as stale.
+    price_rows, dq_rows, skipped_no_data = _build_rows(universe_rows, fx, bars_by_yahoo, fetched_at)
 
     print(f"Computed indicators for {len(price_rows)} tickers ({skipped_no_data} skipped — no data or compute failed)")
 
@@ -227,6 +237,65 @@ def refresh_technicals(dry_run: bool = False, limit: int | None = None) -> tuple
     finally:
         client.close()
     return len(price_rows), len(universe_rows)
+
+
+def _stored_fx(client, max_age_days: int = 5) -> dict | None:
+    """Latest stored rate per currency from fx_rates (written by the daily
+    refresh), GBX derived as GBP/100 like fetch_fx_rates(). None if the
+    table has nothing recent, so the caller can fall back to a live fetch.
+    """
+    rows = db.query(client, """
+        SELECT f.currency, f.usd_rate FROM fx_rates f
+        JOIN (SELECT currency, MAX(date) d FROM fx_rates GROUP BY currency) m
+          ON m.currency = f.currency AND m.d = f.date
+        WHERE f.date >= date('now', :age) AND f.usd_rate > 0;
+    """, {"age": f"-{max_age_days} days"})
+    rates = {r["currency"]: r["usd_rate"] for r in rows}
+    if "GBP" not in rates or "EUR" not in rates:
+        return None
+    rates["USD"] = 1.0
+    rates["GBX"] = rates["GBP"] / 100.0
+    return rates
+
+
+def refresh_subset(keys: set[tuple[str, str]], dry_run: bool = False) -> list[dict]:
+    """Batched technicals refresh for just these (ticker, exchange) keys.
+    Added 2026-12-21 for check_data_quality.py: retrying degraded rows one
+    retry_ticker.py subprocess at a time cost ~1.5 min each (a fresh
+    fetch_fx_rates() is 7 Polygon calls 13 s apart), so 800 stale rows never
+    finished. Here: one yf.download per 150 tickers, FX from the fx_rates
+    table. Returns the data_quality rows it produced (also written unless
+    dry_run); keys with no active universe row or no yahoo_ticker are
+    simply absent from the result.
+    """
+    client = db.get_client()
+    try:
+        universe_rows = [
+            r for r in db.query(
+                client,
+                "SELECT ticker, exchange, yahoo_ticker, currency FROM universe "
+                "WHERE active = 1 AND yahoo_ticker IS NOT NULL;",
+            )
+            if (r["ticker"], r["exchange"]) in keys
+        ]
+        fx = _stored_fx(client)
+    finally:
+        client.close()
+    if not universe_rows:
+        return []
+    if fx is None:
+        fx = fetch_fx_rates()
+    bars_by_yahoo = fetch_batch([r["yahoo_ticker"] for r in universe_rows])
+    fetched_at = datetime.now(timezone.utc).isoformat()
+    price_rows, dq_rows, _ = _build_rows(universe_rows, fx, bars_by_yahoo, fetched_at)
+    if not dry_run:
+        client = db.get_client()
+        try:
+            db.upsert(client, "prices", price_rows)
+            dq.record_batch(client, dq_rows)
+        finally:
+            client.close()
+    return dq_rows
 
 
 _TASK_ID = "refresh-technicals"

@@ -65,8 +65,13 @@ def retry_technicals(ticker: str, exchange: str) -> tuple[bool, str]:
         usd_rate = fx.get(currency, 1.0 if currency == "USD" else 0.0)
         ind = indicators.compute_all(closes, opens, highs, lows, volumes, currency=currency, usd_rate=usd_rate)
         if not ind:
-            dq.record(client, ticker, exchange, "technicals", "error", error="indicators.compute_all() returned nothing on retry")
-            return False, "indicators computation failed"
+            # compute_all() needs >= 2 bars. A delisted ticker typically
+            # comes back from yfinance with exactly one stale bar (TECH and
+            # AES, 2026-12-11), so say that rather than blame the indicators.
+            reason = (f"only {len(bars)} bar(s), newest {bars[0]['date']}: likely delisted"
+                      if len(bars) < 2 else "indicators.compute_all() returned nothing on retry")
+            dq.record(client, ticker, exchange, "technicals", "error", error=reason)
+            return False, reason
 
         latest = bars[0]
         db.upsert(client, "prices", [{

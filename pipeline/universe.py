@@ -53,6 +53,17 @@ COUNTRY_TO_YAHOO_SUFFIX = {
     "Belgium": "BR", "Finland": "HE", "Norway": "OL", "Ireland": "IR",
     "Austria": "VI", "Portugal": "LS", "Luxembourg": "LU", "Poland": "WA",
     "United Kingdom": "L",
+    # Added 2026-12-11: the 10 Greek STOXX 600 names (ALPHA, EUROB, ETE, ...)
+    # had no suffix and were never priced. All 10 verified live as <T>.AT, EUR.
+    "Greece": "AT",
+}
+
+# Per-ticker Yahoo overrides for STOXX 600 rows whose country suffix is wrong
+# for the listing Yahoo actually prices: ticker -> (yahoo_ticker, sa_prefix).
+# MT (ArcelorMittal) is listed by Wikipedia under France, but MT.PA has no
+# Yahoo bars; MT.AS does (verified 2026-12-11, EUR).
+STOXX600_YAHOO_OVERRIDES = {
+    "MT": ("MT.AS", "ams"),
 }
 
 # Country -> native quote currency on its home exchange. STOXX 600 rows used
@@ -64,7 +75,7 @@ COUNTRY_TO_CURRENCY = {
     "Italy": "EUR", "Belgium": "EUR", "Finland": "EUR", "Ireland": "EUR",
     "Austria": "EUR", "Portugal": "EUR", "Luxembourg": "EUR",
     "Switzerland": "CHF", "Sweden": "SEK", "Denmark": "DKK", "Norway": "NOK",
-    "Poland": "PLN", "United Kingdom": "GBX",
+    "Poland": "PLN", "United Kingdom": "GBX", "Greece": "EUR",
 }
 
 # Country -> stockanalysis.com's URL exchange-prefix segment (quote/<prefix>/<ticker>),
@@ -101,8 +112,13 @@ def _normalize_ticker(t: str) -> str:
     after building "TICKER.SUFFIX" instead of before broke Yahoo lookups
     for every share-class STOXX 600 ticker (found 2026-09-10: "EPI A.ST"
     became "EPI-A-ST", not the valid "EPI-A.ST").
+
+    A trailing dot is stripped first: Wikipedia's STOXX 600 table started
+    writing LSE tickers in LSE style ("AV.", "BA.", "RR.") by the 2026-11-01
+    refresh, which turned into "AV-" / yahoo "AV-.L", nine dead UK rows
+    alongside the real FTSE 350 ones (found 2026-12-11).
     """
-    return t.strip().replace(".", "-").replace(" ", "-")
+    return t.strip().rstrip(".").replace(".", "-").replace(" ", "-")
 
 
 def _get(url: str) -> str:
@@ -130,6 +146,10 @@ def fetch_sp500_equibles() -> list[dict] | None:
             return None
         for m in re.finditer(r"\|\s*\d+\s*\|\s*([A-Z][A-Z.\-]*)\s*\|", text):
             ticker = _normalize_ticker(m.group(1))
+            # IVV's basket can hold warrants received in corporate actions
+            # (SKYD-WS, found 2026-12-11): not index constituents, no Yahoo bars.
+            if ticker.endswith("-WS"):
+                continue
             rows_by_ticker[ticker] = {
                 "ticker": ticker, "exchange": "US", "index_membership": "SP500",
                 "yahoo_ticker": ticker, "currency": "USD",
@@ -219,11 +239,15 @@ def fetch_stoxx600() -> list[dict]:
         # than creating a second exchange='EU' row for the same .L security
         # (found 2026-10-05: 99 such duplicates, priced GBX but labelled USD).
         exchange = "UK" if country == "United Kingdom" else "EU"
+        yahoo_ticker = f"{ticker}.{suffix}" if suffix else None
+        sa_prefix = COUNTRY_TO_SA_PREFIX.get(country)
+        if ticker in STOXX600_YAHOO_OVERRIDES:
+            yahoo_ticker, sa_prefix = STOXX600_YAHOO_OVERRIDES[ticker]
         rows.append({
             "ticker": ticker, "exchange": exchange, "index_membership": "STOXX600",
-            "yahoo_ticker": f"{ticker}.{suffix}" if suffix else None,
+            "yahoo_ticker": yahoo_ticker,
             "currency": COUNTRY_TO_CURRENCY.get(country),
-            "sa_prefix": COUNTRY_TO_SA_PREFIX.get(country),
+            "sa_prefix": sa_prefix,
             "sector": str(r[sector_col]) if sector_col else "",
             "added_date": TODAY, "active": 1, "asset_class": "equity",
         })
@@ -454,7 +478,9 @@ PORTFOLIO_SPECIFIC_TICKERS = [
     # historical entry price) but which were never registered for ONGOING
     # daily price updates, so their Curr Price has always shown blank.
     ("RELX", "US", "RELX", "USD"), ("AIP", "US", "AIP", "USD"),
-    ("SKYT", "US", "SKYT", "USD"), ("PENG", "US", "PENG", "USD"),
+    # SKYT removed 2026-12-11: SkyWater was acquired by IonQ (closed
+    # 2026-07-31, last trade 07-30); the P1 position is closed, nothing to price.
+    ("PENG", "US", "PENG", "USD"),
     ("RIVN", "US", "RIVN", "USD"),
     ("0700", "HK", "0700.HK", "HKD"),  # Tencent — Burry shadow long
     ("3690", "HK", "3690.HK", "HKD"),  # Meituan — Burry shadow long
