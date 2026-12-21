@@ -12,7 +12,11 @@ Every pick is recorded, gate PASS or FAIL, so the report can show whether the ga
   python shadow_picks.py log --ticker AAPL --exchange US --stop 180 --thesis "..." --falsifier "..." \
         [--target 250] [--conviction med] [--catalyst-date 2027-01-28] [--arm skills]
   python shadow_picks.py score [--arm skills]      # per-pick forward returns table
-  python shadow_picks.py report                    # arm vs arm vs SPY, gate pass vs fail
+  python shadow_picks.py report                    # arm / strategy vs SPY, gate pass vs fail
+  python shadow_picks.py export [--out PATH]       # JSON for the dashboard (picks + scores + summaries)
+
+Strategies ('sleeves'): value-screen (the original screener pick), dividend-growth, quality-compounder (see
+strategy_screens.py). Each strategy is scored on its own against SPY and against the paper trader.
 """
 from __future__ import annotations
 
@@ -47,14 +51,21 @@ CREATE TABLE IF NOT EXISTS shadow_picks (
     gate_pass INTEGER,
     gate_notes TEXT,
     valuation_json TEXT,
-    created_at TEXT
+    created_at TEXT,
+    strategy TEXT DEFAULT 'value-screen'
 );
 """
-CREATE_INDEX = "CREATE UNIQUE INDEX IF NOT EXISTS idx_shadow_picks_unique ON shadow_picks (pick_date, arm, ticker, exchange);"
+CREATE_INDEX = "CREATE UNIQUE INDEX IF NOT EXISTS idx_shadow_picks_unique2 ON shadow_picks (pick_date, arm, strategy, ticker, exchange);"
+STRATEGIES = ("value-screen", "dividend-growth", "quality-compounder")
 
 
 def init(client) -> None:
     db.query(client, DDL)
+    cols = {r["name"] for r in db.query(client, "PRAGMA table_info(shadow_picks);")}
+    if "strategy" not in cols:                       # 2026-12-22 migration: strategy sleeves
+        db.query(client, "ALTER TABLE shadow_picks ADD COLUMN strategy TEXT DEFAULT 'value-screen';")
+        db.query(client, "UPDATE shadow_picks SET strategy = 'value-screen' WHERE strategy IS NULL;")
+    db.query(client, "DROP INDEX IF EXISTS idx_shadow_picks_unique;")
     db.query(client, CREATE_INDEX)
 
 
@@ -97,14 +108,15 @@ def log_pick(client, a: argparse.Namespace) -> dict:
     row = {"pick_id": str(uuid.uuid4()), "pick_date": a.pick_date or today.isoformat(), "arm": a.arm, "ticker": t, "exchange": ex,
            "direction": "long", "ref_price": ref, "stop": a.stop, "target": a.target, "conviction": a.conviction,
            "thesis": a.thesis, "falsifier": a.falsifier, "catalyst_date": a.catalyst_date, "gate_pass": 1 if ok else 0,
-           "gate_notes": "; ".join(notes), "valuation_json": json.dumps(snap), "created_at": datetime.now(timezone.utc).isoformat()}
-    dup = db.query(client, "SELECT pick_id FROM shadow_picks WHERE pick_date = :d AND arm = :a AND ticker = :t AND exchange = :e;",
-                   {"d": row["pick_date"], "a": a.arm, "t": t, "e": ex})
+           "gate_notes": "; ".join(notes), "valuation_json": json.dumps(snap), "created_at": datetime.now(timezone.utc).isoformat(),
+           "strategy": a.strategy}
+    dup = db.query(client, "SELECT pick_id FROM shadow_picks WHERE pick_date = :d AND arm = :a AND strategy = :s AND ticker = :t AND exchange = :e;",
+                   {"d": row["pick_date"], "a": a.arm, "s": a.strategy, "t": t, "e": ex})
     if dup:
         print(f"already logged today: {t} ({a.arm}) - no change")
         return {"status": "duplicate"}
     db.upsert(client, "shadow_picks", [row])
-    print(f"logged {t} ({ex}) arm={a.arm} ref {ref} (price date {last['date']}) gate={'PASS' if ok else 'FAIL'}: {row['gate_notes']}")
+    print(f"logged {t} ({ex}) arm={a.arm} strategy={a.strategy} ref {ref} (price date {last['date']}) gate={'PASS' if ok else 'FAIL'}: {row['gate_notes']}")
     return {"status": "logged", "gate_pass": ok}
 
 
@@ -125,7 +137,7 @@ def collect(client, arm: str | None = None) -> pd.DataFrame:
     sp = pd.DataFrame(db.query(client, "SELECT * FROM shadow_picks;"))
     sp = sp.rename(columns={"pick_date": "date", "ref_price": "ref"}) if len(sp) else pd.DataFrame()
     pt = pd.DataFrame(db.query(client, """
-        SELECT substr(entry_date, 1, 10) date, ticker, exchange, entry_price ref, stop_loss stop, 1 gate_pass, 'paper-trader' arm
+        SELECT substr(entry_date, 1, 10) date, ticker, exchange, entry_price ref, stop_loss stop, 1 gate_pass, 'paper-trader' arm, 'paper-trader' strategy
         FROM trades WHERE portfolio_id = 'paper-trading-p1' AND instrument_type = 'equity' AND entry_date IS NOT NULL AND entry_price > 0
           AND (direction IS NULL OR direction != 'short');"""))
     frames = [f for f in (sp, pt) if len(f)]
@@ -147,7 +159,8 @@ def score(client, df: pd.DataFrame) -> pd.DataFrame:
         if key not in cache:
             cache[key] = _closes(client, *key)
         px = cache[key]
-        rec = {"arm": r.arm, "date": r.date, "ticker": r.ticker, "gate_pass": getattr(r, "gate_pass", None)}
+        rec = {"arm": r.arm, "strategy": getattr(r, "strategy", None) or "value-screen", "date": r.date, "ticker": r.ticker,
+               "exchange": r.exchange, "ref": r.ref, "stop": getattr(r, "stop", None), "gate_pass": getattr(r, "gate_pass", None)}
         spy0 = _close_on_or_before(spy, r.date)
         for h in HORIZONS:
             tgt = (date.fromisoformat(r.date) + timedelta(days=h)).isoformat()
@@ -182,11 +195,12 @@ def report(client) -> str:
         return "No picks logged or scored yet."
     out = [f"# Shadow-pick report ({date.today()})",
            "Forward returns from each pick's reference price; vs SPY over the same dates. Small samples: read the t column, not the average.\n"]
-    for arm, g in sc.groupby("arm"):
-        out.append(f"## {arm}  ({len(g)} picks, {g['date'].min()} to {g['date'].max()})")
+    for (arm, strat), g in sc.groupby(["arm", "strategy"]):
+        label = arm if arm == "paper-trader" else f"{arm} / {strat}"
+        out.append(f"## {label}  ({len(g)} picks, {g['date'].min()} to {g['date'].max()})")
         sm = _summary(g)
         out.append(sm.to_string(index=False) if len(sm) else "(no pick is old enough to score yet)")
-    sk = sc[sc["arm"] == "skills"]
+    sk = sc[sc["arm"].isin(["skills", "skills-bench"])]
     if len(sk) and sk["gate_pass"].notna().any():
         for flag, name in ((1, "GATE PASS"), (0, "GATE FAIL")):
             g = sk[sk["gate_pass"] == flag]
@@ -194,6 +208,40 @@ def report(client) -> str:
                 sm = _summary(g)
                 out.append(f"\n## skills picks - {name} ({len(g)})\n" + (sm.to_string(index=False) if len(sm) else "(not old enough to score yet)"))
     return "\n".join(out)
+
+
+def export(client, out_path: str) -> str:
+    """JSON for the dashboard: every pick with its scored returns, plus the per-group summaries. Read-only."""
+    sc = score(client, collect(client))
+    meta = pd.DataFrame(db.query(client, "SELECT pick_id, pick_date, arm, strategy, ticker, exchange, target, conviction, thesis, falsifier, "
+                                         "catalyst_date, gate_notes FROM shadow_picks;"))
+    picks = []
+    if len(sc):
+        sc = sc.where(pd.notna(sc), None)
+        for r in sc.to_dict("records"):
+            m = {}
+            if len(meta):
+                hit = meta[(meta["pick_date"] == r["date"]) & (meta["arm"] == r["arm"]) & (meta["ticker"] == r["ticker"]) & (meta["strategy"] == r["strategy"])]
+                m = hit.iloc[0].to_dict() if len(hit) else {}
+            picks.append({**{k: (None if (isinstance(v, float) and np.isnan(v)) else v) for k, v in r.items()},
+                          "thesis": m.get("thesis"), "falsifier": m.get("falsifier"), "target": m.get("target"),
+                          "conviction": m.get("conviction"), "catalyst_date": m.get("catalyst_date"), "gate_notes": m.get("gate_notes")})
+    groups = []
+    for (arm, strat), g in (sc.groupby(["arm", "strategy"]) if len(sc) else []):
+        row = {"arm": arm, "strategy": strat, "picks": int(len(g)), "first": g["date"].min(), "last": g["date"].max(), "horizons": {}}
+        for h in HORIZONS:
+            r, x = g[f"r{h}"].dropna(), g[f"x{h}"].dropna()
+            if len(r):
+                se = x.std(ddof=1) / np.sqrt(len(x)) if len(x) > 2 else np.nan
+                row["horizons"][f"{h}d"] = {"n": int(len(r)), "avg_ret": float(r.mean()), "win": float((r > 0).mean()),
+                                            "avg_vs_spy": float(x.mean()), "t": None if pd.isna(se) or se == 0 else float(x.mean() / se)}
+        groups.append(row)
+    doc = {"generated_at": datetime.now(timezone.utc).isoformat(), "note": "Forward returns from each pick's reference price, vs SPY over the same "
+           "dates. Nothing is conclusive until a group has 30+ scored picks.", "groups": groups, "picks": picks}
+    os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
+    with open(out_path, "w", encoding="utf-8") as fh:        # plain UTF-8, no BOM
+        json.dump(doc, fh, indent=1, default=str)
+    return f"wrote {out_path}: {len(picks)} picks, {len(groups)} groups"
 
 
 if __name__ == "__main__":
@@ -204,6 +252,7 @@ if __name__ == "__main__":
     lg.add_argument("--ticker", required=True)
     lg.add_argument("--exchange", choices=["US", "UK", "EU"], default="US")
     lg.add_argument("--arm", default="skills")
+    lg.add_argument("--strategy", choices=list(STRATEGIES), default="value-screen")
     lg.add_argument("--stop", type=float)
     lg.add_argument("--target", type=float)
     lg.add_argument("--ref-price", type=float, default=None)
@@ -215,6 +264,8 @@ if __name__ == "__main__":
     sc_ = sub.add_parser("score")
     sc_.add_argument("--arm", default=None)
     sub.add_parser("report")
+    ex_ = sub.add_parser("export")
+    ex_.add_argument("--out", default=r"C:\Users\Mike\fred-dashboard\data\comparison\scorecard.json")
     a = ap.parse_args()
     c = db.get_client()
     if a.cmd == "init":
@@ -223,6 +274,8 @@ if __name__ == "__main__":
         log_pick(c, a)
     elif a.cmd == "score":
         print(score(c, collect(c, a.arm)).to_string(index=False))
+    elif a.cmd == "export":
+        print(export(c, a.out))
     else:
         print(report(c))
     sys.stdout.flush()
