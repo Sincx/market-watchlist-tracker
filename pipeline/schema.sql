@@ -433,7 +433,7 @@ CREATE TABLE sec_filings (
     ticker TEXT NOT NULL, exchange TEXT NOT NULL, cik TEXT,
     form_type TEXT NOT NULL, period_end TEXT,
     filed_date TEXT NOT NULL, accession_number TEXT NOT NULL,
-    facts_fetched INTEGER DEFAULT 0,
+    facts_fetched INTEGER DEFAULT 0,  -- 0 pending, 1 fetched, 2 never reached companyfacts (gave up after 21 days)
     discovered_at TEXT, fetched_at TEXT,
     PRIMARY KEY (ticker, exchange, accession_number)
 );
@@ -504,3 +504,12 @@ SELECT ticker, exchange, next_expected_form, next_period_end, next_expected_date
 FROM filings_calendar
 WHERE next_expected_date IS NOT NULL
 ORDER BY next_expected_date;
+
+-- Shadow picks (2026-12-21): the skills-based daily picks, logged next to the paper trader's own entries and
+-- scored by forward return vs SPY (shadow_picks.py). Separate from `trades`: never counted as positions.
+CREATE TABLE IF NOT EXISTS shadow_picks (
+    pick_id TEXT PRIMARY KEY, pick_date TEXT NOT NULL, arm TEXT NOT NULL, ticker TEXT NOT NULL, exchange TEXT NOT NULL,
+    direction TEXT DEFAULT 'long', ref_price REAL, stop REAL, target REAL, conviction TEXT, thesis TEXT, falsifier TEXT,
+    catalyst_date TEXT, gate_pass INTEGER, gate_notes TEXT, valuation_json TEXT, created_at TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_shadow_picks_unique ON shadow_picks (pick_date, arm, ticker, exchange);

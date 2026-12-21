@@ -65,6 +65,8 @@ BALANCE_MAX_AGE_DAYS = 400   # see build_financials()
 ANNUAL_FORMS = {"10-K", "20-F", "40-F"}
 PERIODIC_FORMS = {"10-K", "10-Q", "20-F", "40-F"}
 DEFAULT_LAG = {"annual": 60, "quarterly": 38}
+PENDING_GRACE_DAYS = 21      # a filing absent from companyfacts this long after being filed is given up on
+FACTS_NOT_AVAILABLE = 2      # sec_filings.facts_fetched value: 0 pending, 1 fetched, 2 never reached companyfacts
 CORE_MEMBERSHIP = ("INVESTOR_FLAGGED", "WIKI_MENTIONED", "PORTFOLIO_HOLDING", "BURRY")
 
 # metric -> us-gaap tags in priority order. Anything not listed here is never
@@ -225,7 +227,20 @@ def pick_batch(candidates: list[dict], today: date, limit: int) -> list[dict]:
             continue
         ranked.append((tier, c.get("priority", 2), (cal or {}).get("last_checked_at") or "", c["ticker"], c))
     ranked.sort(key=lambda r: r[:4])
-    return [r[4] for r in ranked[:limit]]
+    # Pending tickers re-check every day, so a set that can never clear (see PENDING_GRACE_DAYS)
+    # would otherwise fill the whole batch and starve tiers 2-3 forever (found 2026-12: 46 stuck
+    # tickers vs a 30/day limit, held names unchecked for two months). Cap them.
+    pending_cap = max(1, limit // 3)
+    out, pending = [], 0
+    for r in ranked:
+        if r[0] == 1:
+            if pending >= pending_cap:
+                continue
+            pending += 1
+        out.append(r[4])
+        if len(out) >= limit:
+            break
+    return out
 
 
 def _is_annual_form(form: str | None) -> bool:
@@ -497,9 +512,11 @@ def process_ticker(client, sec: SecClient, t: dict, cik: str | None, today: date
         } for f in new])
         res["new_filings"] = len(new)
 
-    unfetched = {r["accession_number"] for r in db.query(
-        client, "SELECT accession_number FROM sec_filings WHERE ticker = :t AND exchange = :e AND facts_fetched = 0;",
-        {"t": ticker, "e": exchange})}
+    unfetched_rows = db.query(
+        client, "SELECT accession_number, filed_date FROM sec_filings WHERE ticker = :t AND exchange = :e AND facts_fetched = 0;",
+        {"t": ticker, "e": exchange})
+    unfetched = {r["accession_number"] for r in unfetched_rows}
+    filed_on = {r["accession_number"]: r["filed_date"] for r in unfetched_rows}
     prior = db.query(client, "SELECT last_facts_at FROM filings_calendar WHERE ticker = :t AND exchange = :e;",
                      {"t": ticker, "e": exchange})
     never_pulled = not prior or not prior[0]["last_facts_at"]
@@ -523,9 +540,17 @@ def process_ticker(client, sec: SecClient, t: dict, cik: str | None, today: date
                 db.upsert(client, "sec_filings", [{"ticker": ticker, "exchange": exchange, "accession_number": acc,
                                                    "facts_fetched": 1, "fetched_at": now_iso}])
             missing = unfetched - seen
+            grace_cutoff = (today - timedelta(days=PENDING_GRACE_DAYS)).isoformat()
+            stale = {a for a in missing if (filed_on.get(a) or "") < grace_cutoff}
+            for acc in stale:  # still absent long after filing: it will never arrive (pre-XBRL, IFRS, combined registrant...)
+                db.upsert(client, "sec_filings", [{"ticker": ticker, "exchange": exchange, "accession_number": acc,
+                                                   "facts_fetched": FACTS_NOT_AVAILABLE, "fetched_at": now_iso}])
+            missing -= stale
             if missing:  # announced in submissions but companyfacts hasn't caught up — retry tomorrow
                 facts_pending = 1
                 res["message"] = f"{len(missing)} new filing(s) not yet in companyfacts"
+            elif stale:
+                res["message"] = f"{len(stale)} old filing(s) never reached companyfacts; marked unavailable"
             mirror_to_fundamentals(client, ticker, exchange, build_financials(rows))
 
     cal_row = {"ticker": ticker, "exchange": exchange, "cik": cik, "last_checked_at": now_iso,
