@@ -23,7 +23,7 @@ import strategy_screens as ss
 TOP_N = 15
 
 
-def observe_sleeve(t, rows, avail, px, d):
+def observe_sleeve(t, rows, avail, px, d, kind="standard"):
     i = bf._pos(px["idx"], d)
     if i is None or (px["idx"][i].date() - d).days > 7:
         return None
@@ -35,7 +35,7 @@ def observe_sleeve(t, rows, avail, px, d):
     price = float(px["close"][i] * px["later"][i])
     if not sh or sh <= 0 or price <= 0:
         return None
-    f = ss.features(fin, price * sh, price)
+    f = ss.features(fin, price * sh, price, kind)
     if not f:
         return None
     f.update({"ticker": t, "date": d, "no_split": px["no_split"]})
@@ -46,7 +46,10 @@ def observe_sleeve(t, rows, avail, px, d):
     return f
 
 
-def evaluate_sleeve(df: pd.DataFrame, sleeve: str) -> list[dict]:
+def evaluate_sleeve(df: pd.DataFrame, sleeve: str, kinds=None, pool: str = "all", label: str | None = None, min_names: int = 5) -> list[dict]:
+    """Sleeve return minus the average of a comparison pool, per quarter.
+    kinds: restrict the sleeve to these company kinds (membership is still ranked across all kinds).
+    pool: 'all' every name observed that quarter | 'payers' only names paying a dividend for 3+ years | 'standard' operating companies."""
     out = []
     for h in bf.HORIZONS:
         col = f"fwd{h}"
@@ -55,26 +58,49 @@ def evaluate_sleeve(df: pd.DataFrame, sleeve: str) -> list[dict]:
             g = g[g[col].notna()]
             if len(g) < bf.MIN_XSECTION:
                 continue
-            allr = bf.winsor(g[col])
             res = ss.rank_sleeve(g, sleeve)
-            if len(res) < 5:
+            if kinds:
+                res = res[res["kind"].isin(kinds)]
+            if len(res) < min_names:
                 continue
+            base = {"all": g, "payers": g[(g["dps_years"] >= 3) & (g["div_yield"] > 0)], "standard": g[g["kind"] == "standard"]}[pool]
+            if len(base) < bf.MIN_XSECTION:
+                continue
+            allr = bf.winsor(base[col])
+            wr = bf.winsor(g[col])
             counts.append(len(res))
-            sleeve_avg.append(bf.winsor(g[col]).loc[res.index].mean())
+            sleeve_avg.append(wr.loc[res.index].mean())
             diffs_all.append(sleeve_avg[-1] - allr.mean())
-            top = res.head(TOP_N)
-            diffs_top.append(bf.winsor(g[col]).loc[top.index].mean() - allr.mean())
+            diffs_top.append(wr.loc[res.head(TOP_N).index].mean() - allr.mean())
         if len(diffs_all) < 4:
             continue
         n_eff = len(diffs_all) / max(1, h / 3)
         def tstat(x):
             sd = np.std(x, ddof=1)
             return np.mean(x) / (sd / np.sqrt(n_eff)) if sd > 0 else np.nan
-        out.append({"sleeve": sleeve, "h": f"{h}m", "dates": len(diffs_all), "avg_names": int(np.mean(counts)),
+        out.append({"sleeve": label or sleeve, "h": f"{h}m", "dates": len(diffs_all), "avg_names": int(np.mean(counts)),
                     "sleeve_ret": f"{np.mean(sleeve_avg) * 100:+.1f}%",
-                    "vs_all": f"{np.mean(diffs_all) * 100:+.1f}%", "t": f"{tstat(diffs_all):+.1f}", "pos_dates": f"{np.mean(np.array(diffs_all) > 0):.0%}",
-                    f"top{TOP_N}_vs_all": f"{np.mean(diffs_top) * 100:+.1f}%", "t_top": f"{tstat(diffs_top):+.1f}"})
+                    "vs_pool": f"{np.mean(diffs_all) * 100:+.1f}%", "t": f"{tstat(diffs_all):+.1f}", "pos_dates": f"{np.mean(np.array(diffs_all) > 0):.0%}",
+                    f"top{TOP_N}_vs_pool": f"{np.mean(diffs_top) * 100:+.1f}%", "t_top": f"{tstat(diffs_top):+.1f}"})
     return out
+
+
+VARIANTS = [   # (label, sleeve, kinds, pool)
+    ("div-growth ALL kinds vs all names", "dividend-growth", None, "all"),
+    ("div-growth ALL kinds vs dividend payers", "dividend-growth", None, "payers"),
+    ("div-growth standard only (old definition) vs all", "dividend-growth", ["standard"], "all"),
+    ("  of which financial", "dividend-growth", ["financial"], "all"),
+    ("  of which utility", "dividend-growth", ["utility"], "all"),
+    ("  of which reit", "dividend-growth", ["reit"], "all"),
+    ("quality-compounder vs standard names", "quality-compounder", None, "standard"),
+]
+
+
+def run_variants(df: pd.DataFrame, horizons=None) -> pd.DataFrame:
+    rows = []
+    for label, sl, kinds, pool in VARIANTS:
+        rows += [r for r in evaluate_sleeve(df, sl, kinds, pool, label, 3 if kinds and kinds != ["standard"] else 5) if horizons is None or r["h"] in horizons]
+    return pd.DataFrame(rows)
 
 
 def main() -> None:
@@ -88,35 +114,28 @@ def main() -> None:
     obs = []
     tickers = [u["ticker"] for u in uni]
     for n, t in enumerate(tickers):
-        if t not in prep or t not in facts or bf.valuation.dcf_excluded(sector.get(t)):
+        if t not in prep or t not in facts:
             continue
+        kind = ss.sector_kind(sector.get(t))
         for d in dates:
-            o = observe_sleeve(t, facts[t], avail.get(t, {}), prep[t], d)
+            o = observe_sleeve(t, facts[t], avail.get(t, {}), prep[t], d, kind)
             if o:
                 obs.append(o)
         if (n + 1) % 100 == 0:
             print(f"  {n + 1}/{len(tickers)} tickers, {len(obs)} obs", flush=True)
     df = pd.DataFrame(obs)
     df.to_csv(bf.SCRATCH / "sleeve_observations.csv", index=False)
-    lines = ["# Sleeve backtest (US, quarterly 2019-2025). 'vs_all' = sleeve return minus the average of all names that quarter.",
-             "(financials and utilities excluded as in the factor backtest; t adjusts for overlapping horizons)\n"]
-    rows = []
-    for sl in ss.SLEEVES:
-        rows += evaluate_sleeve(df, sl)
-    lines.append("## All names\n" + pd.DataFrame(rows).to_string(index=False))
-    rows = []
-    ns = df[df["no_split"]]
-    for sl in ss.SLEEVES:
-        rows += evaluate_sleeve(ns, sl)
-    lines.append("\n## Never-split tickers only\n" + pd.DataFrame(rows).to_string(index=False))
+    kinds = df.drop_duplicates("ticker")["kind"].value_counts().to_dict()
+    lines = ["# Sleeve backtest v2 (US, quarterly 2019-2025), full universe: financials, utilities and REITs are included with their own payout tests.",
+             "'vs_pool' = sleeve return minus the average of the pool named in the row label; t adjusts for overlapping horizons.",
+             f"company kinds in the universe: {kinds}\n"]
+    lines.append("## All names\n" + run_variants(df).to_string(index=False))
+    lines.append("\n## Never-split tickers only\n" + run_variants(df[df["no_split"]]).to_string(index=False))
     early, late = df[pd.to_datetime(df["date"]) < "2022-01-01"], df[pd.to_datetime(df["date"]) >= "2022-01-01"]
     for name, part in (("2019-2021", early), ("2022-2025", late)):
-        rows = []
-        for sl in ss.SLEEVES:
-            rows += [r for r in evaluate_sleeve(part, sl) if r["h"] in ("6m", "12m")]
-        lines.append(f"\n## Sub-period {name}\n" + pd.DataFrame(rows).to_string(index=False))
+        lines.append(f"\n## Sub-period {name}\n" + run_variants(part, ("6m", "12m")).to_string(index=False))
     text = "\n".join(lines)
-    (bf.SCRATCH / "sleeve_report.txt").write_text(text, encoding="utf-8")
+    (bf.SCRATCH / "sleeve_report_v2.txt").write_text(text, encoding="utf-8")
     print(text)
     sys.stdout.flush()
     os._exit(0)
