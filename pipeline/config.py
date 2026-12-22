@@ -38,7 +38,11 @@ BURRY_POSITIONS = {
     "FNMA": "Long",   # Fannie Mae — "Toxic Twins" pairing with FMCC; first explicitly named by ticker Sep 9, 2026 Trading Post
     "BBW":  "Long",   # Build-A-Bear Workshop — pre-existing position, first disclosed Aug 27; BBW Part 1 (Aug 29) covers thesis history; 10-Q still pending as of Aug 29
     "BIRK": "Long",   # Birkenstock — full 5.2% position by mid-Aug ($35s); added to again Aug 26 (mid-$30s); "favorite shoe since high school"
-    "SFM":  "Long",   # Sprouts Farmers Market — full 5.2% position added ~Aug 20 (high $70s); PE-takeout candidate thesis
+    "SFM":  "Long",   # Sprouts Farmers Market — full 5.2% position added ~Aug 20 (high $70s); PE-takeout candidate thesis; added $63s Sep 28; stock swapped for Jan 2028 LEAP calls Oct 5
+    "DECK": "Long",   # Deckers Outdoor — bought Oct 5, 2026 as tax-loss proxy for LULU (and liked on its own); still held Oct 11
+    "QXO":  "Long",   # QXO Inc. — common added low $12s Sep 28, 2026; mandatory convertible preferred also held per Oct 11 post
+    "ERO":  "Long",   # Ero Copper — first named among held longs in Oct 11, 2026 Trading Post
+    "TCEHY": "Long",  # Tencent (700 HK) — added Nov 19 and again after; row lives in Morningstar-US
     # Shorts / puts
     "NVDA": "Short",  # Nvidia — AI circular-financing thesis; added Jul 24; tactical Aug 26 call-hedge buy (single digits, mid-high $200s strike) ahead of earnings, thesis unchanged
     "MU":   "Short",  # Micron — memory oversupply; added Jul 24; increased again Aug 12 (~$924) and Aug 13 (~$1000)
@@ -47,9 +51,26 @@ BURRY_POSITIONS = {
     "PLTR": "Short",  # Palantir — rent-seeking gov contractor; DIA/MARS episode; added to Aug 18-20 and Aug 26; Jan 2027 puts (low-mid $100s) re-entered Aug 10, Dec 2026 puts spared in Aug 13 de-gross
     "ORCL": "Short",  # Oracle — outright short added Aug 6 at $144.63, added to Aug 12 (~$152); Jan 2027 puts fully closed Aug 4 (profitable, may re-enter)
     "NBIS": "Short",  # Nebius — added Aug 6 at $211.77; added to Aug 12 (~$247); off-balance-sheet-liability + depreciation-schedule-extension thesis
+    "MET":  "Short",  # MetLife — new LEAP puts ($70s strikes) Sep 28, 2026; more far-OTM 2029 puts Oct 5; insurer/private-credit leg of AI-financing thesis
+    "AAPL": "Short",  # Apple — outright short + well-OTM summer 2027 puts, Nov 25-27, 2026 'Generals' post; row lives in DJI/NASDAQ
+    "COST": "Short",  # Costco — short Nov 25-27, 2026; row lives in NASDAQ
+    "JPM":  "Short",  # JPMorgan — short Nov 25-27, 2026; row lives in DJI
+    "KO":   "Short",  # Coca-Cola — short Nov 25-27, 2026; row lives in DJI
+    "MS":   "Short",  # Morgan Stanley — short + early-2029 puts, Nov 25-27, 2026; row lives in S&P500
+    "APO":  "Short",  # Apollo — short + early-2029 puts, Nov 25-27, 2026
+    "CTAS": "Short",  # Cintas — short Nov 25-27, 2026
+    "GE":   "Short",  # GE Aerospace — short Nov 25-27, 2026
+    "ARES": "Short",  # Ares Management — short Nov 25-27, 2026
+    "WCN":  "Short",  # Waste Connections — short Nov 25-27, 2026
     "CRWV": "Short",  # CoreWeave — new short added ~Aug 18-20; paired with MU as "public a long time" vs. "not public very long" contrast
     # Closed: AMAT (short disclosed Aug 4, covered Aug 13 after a decent gain)
     # ETF shorts (not tracked as individual rows): SOXX, QQQ
+    # Oct 2026: all outright shorts converted to puts Sep 28; Oct 11 most folded into NDX (Apr 2027) + SMH (Jun 2027) puts —
+    #   only ORCL/MET/CAT/PLTR single-name puts remain (MU/NBIS/NVDA/CRWV no longer held stand-alone).
+    # Nov 20 2026: all SMH puts sold, half of NDX Apr 2027 puts sold; 3/4 of NVDA puts sold, small NVDA call hedge bought.
+    # Nov 25 2026: final half of NDX puts sold; only PLTR, MET and the last 1/4 NVDA puts named (ORCL/CAT puts appear closed).
+    #   PANW/CRWD: planned shorts awaiting entry (not flagged).
+    #   FNMA/FMCC common sold Oct 11 into junior preferreds; LULU swapped into DECK Oct 5 (wash-sale); ZTS stock → 2029 LEAP calls.
 }
 
 # ── Fundamentals column indices (0-based) ────────────────────────────────────
@@ -130,6 +151,25 @@ TICKER_DISPLAY_INDEX = {
     "SNPS":   "NASDAQ 100",  # Synopsys — NASDAQ 100 constituent, not S&P 500
     "MGA":    "NYSE",        # Magna International — Canadian foreign private issuer, not a US index member
     "WMG":    "NASDAQ",      # Warner Music Group — NASDAQ but not NASDAQ 100
+    "MRVL":   "NASDAQ 100",  # Marvell Technology — NASDAQ 100 constituent, not S&P 500
+    "TCEHY":  "OTC",         # Tencent ADR — OTC Pink, primary listing 0700.HK; Oct 2026 Best AI Stocks
+    "AEP":    "NASDAQ 100",  # American Electric Power
+    "ALLY":   "NYSE",        # Ally Financial — not in S&P 500
+    "ATR":    "NYSE",        # AptarGroup — not in S&P 500
+    "THO":    "NYSE",        # Thor Industries — not in S&P 500
+    "CNH":    "NYSE",        # CNH Industrial — not in a major US index
+    "ET":     "NYSE",        # Energy Transfer — MLP, not in a major US index
+    # Dec 2026 Morningstar adds not in the S&P 500 (others fall back to "S&P 500")
+    "AMAT":   "NASDAQ 100",  # Applied Materials — NASDAQ-listed
+    "BBWI":   "NYSE",        # Bath & Body Works (index membership not verified)
+    "BMRN":   "NASDAQ",      # BioMarin — NASDAQ, not S&P 500
+    "CPRI":   "NYSE",        # Capri Holdings — not in S&P 500
+    "ENTG":   "NASDAQ",      # Entegris — NASDAQ, not S&P 500
+    "EXE":    "S&P 500",     # Expand Energy — NASDAQ-listed S&P 500 member
+    "PBH":    "NYSE",        # Prestige Consumer Healthcare — not in S&P 500
+    "SARO":   "NYSE",        # StandardAero — 2024 IPO, not in S&P 500
+    "VYLR":   "NYSE",        # Vylor — not in a major index (per Morningstar xnys link)
+    "FANG":   "S&P 500",     # Diamondback Energy — NASDAQ-listed S&P 500 member
     # Burry group — per-ticker
     "FLUT":   "NYSE",        # Flutter Entertainment dual-listed (NYSE + LSE)
     "DKNG":   "NASDAQ 100",  # DraftKings
@@ -157,6 +197,15 @@ TICKER_DISPLAY_INDEX = {
     "BIRK":   "NYSE",        # Birkenstock Holding — NYSE, not in a major index; long, full 5.2% position by mid-Aug
     "SFM":    "NASDAQ 100",  # Sprouts Farmers Market — NASDAQ 100 constituent; long, full 5.2% position ~Aug 20
     "CRWV":   "NASDAQ",      # CoreWeave — NASDAQ, not in NASDAQ 100 (recent IPO); short added ~Aug 18-20
+    "MET":    "S&P 500",     # MetLife — NYSE, S&P 500 member; LEAP puts added Sep 28, 2026 Trading Post
+    "DECK":   "S&P 500",     # Deckers Outdoor — NYSE, S&P 500 member; long added Oct 5, 2026 Trading Post
+    "QXO":    "NYSE",        # QXO Inc. — NYSE, not in a major index; long added Sep 28, 2026 Trading Post
+    "ERO":    "NYSE",        # Ero Copper — NYSE (also TSX), not in a US index; long first named Oct 11, 2026 Trading Post
+    "APO":    "S&P 500",     # Apollo Global — short + early-2029 puts, Nov 25-27, 2026 'Generals' post
+    "CTAS":   "NASDAQ 100",  # Cintas — NASDAQ-listed; short Nov 25-27, 2026
+    "GE":     "S&P 500",     # GE Aerospace — short Nov 25-27, 2026
+    "ARES":   "NYSE",        # Ares Management — short Nov 25-27, 2026 (index membership not verified)
+    "WCN":    "NYSE",        # Waste Connections — NYSE/TSX, not S&P 500; short Nov 25-27, 2026
 }
 
 # Default display index for Morningstar-US and Burry tickers not in TICKER_DISPLAY_INDEX
@@ -283,6 +332,16 @@ GROUPS = {
             # Added from Sep 2026 Morningstar screens: 4-star weekly (ASML/SNPS/CRH/MGA),
             # dividend-raisers (RMD/WMG), dividend aristocrats (AMCR/BF.B/HRL/KMB) (rows 167-176)
             "ASML", "SNPS", "CRH", "MGA", "RMD", "WMG", "AMCR", "BF.B", "HRL", "KMB",
+            # Added from Oct 2026 Morningstar picks: Best AI Stocks (MRVL/TCEHY), Morning Filter (LHX/LNT) (rows 178-181)
+            "MRVL", "TCEHY", "LHX", "LNT",
+            # Added from Nov 2026 Morningstar screens: dividend-raisers (AEP-THO), best dividend (BX-SYY),
+            # Sekera after-earnings picks (CNH/ET/PNR) (rows 182-195)
+            "AEP", "HII", "ALLY", "ATR", "AOS", "THO", "BX", "PNC", "OKE", "WEC", "SYY",
+            "CNH", "ET", "PNR",
+            # Added from Dec 2026 Morningstar screens: 33 Undervalued Stocks for 2027 (AMAT-VYLR),
+            # dividend-raisers (HPE/FANG/MTB/MKC) (rows 196-212)
+            "AMAT", "BBWI", "BKR", "BMRN", "CPRI", "ENTG", "EXE", "DOC", "INVH", "PBH", "SARO", "USB", "VYLR",
+            "HPE", "FANG", "MTB", "MKC",
         ],
     },
     # Stocks mentioned by Michael Burry in his 2026 Substack trading posts and SW50 series.
@@ -295,7 +354,7 @@ GROUPS = {
     # Closed: AMAT (short disclosed Aug 4, covered Aug 13).
     # ETF shorts (not tracked as individual rows): SOXX, QQQ.
     "Burry": {
-        "start_row": 178,   # shifted +1 again for Morningstar-EU's new STR row (Sep 2026 eurozone screen)
+        "start_row": 213,   # shifted +17 for Morningstar-US's Dec 2026 adds (AMAT..MKC); was 196 after Nov adds
         "exchange": "US",
         "currency": "USD",
         "pct_format": "NUMBER",
@@ -318,6 +377,11 @@ GROUPS = {
             "BIRK", "SFM", "CRWV",
             # Sep 9, 2026 Trading Post — FNMA first explicitly named (pre-existing "Toxic Twins" pairing with FMCC)
             "FNMA",
+            # Sep 28 – Oct 11, 2026 Trading Posts — new MET puts; new longs DECK (LULU proxy), QXO, ERO
+            "MET", "DECK", "QXO", "ERO",
+            # Nov 25-27, 2026 'Generals' Trading Post — new shorts not tracked elsewhere
+            # (AAPL/COST/JPM/KO/MS already tracked in DJI/NASDAQ/S&P500; flagged in BURRY_POSITIONS only)
+            "APO", "CTAS", "GE", "ARES", "WCN",
         ],
     },
 }

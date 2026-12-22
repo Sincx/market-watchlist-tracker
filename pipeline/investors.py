@@ -75,18 +75,29 @@ def fetch_institution_portfolio(institution_name: str) -> list[dict]:
     session = _equibles.Session()
     if not session.ok:
         return []
-    text = session.call("GetInstitutionPortfolio", {"institutionName": institution_name})
+    # Equibles paginates (default 20 rows) since ~2026-11; a truncated list
+    # would make every holding past row 20 look "closed" on a new filing.
+    text = session.call("GetInstitutionPortfolio", {"institutionName": institution_name, "maxResults": 500})
     if not text:
         return []
 
+    # Columns are located by header name: Equibles added "Held (qtrs)" and
+    # "Est. cost/share" after "% of Portfolio" (2026-11), which broke the old
+    # fixed 7-column unpack.
     rows = []
+    header = None
     for line in text.splitlines():
-        if not line.startswith("|") or line.startswith("|---") or "Ticker" in line:
+        if not line.startswith("|") or line.startswith("|---"):
             continue
         cells = [c.strip() for c in line.strip("|").split("|")]
-        if len(cells) != 7:
+        if "Ticker" in cells:
+            header = cells
             continue
-        _, ticker, company, typ, shares, value, pct = cells
+        if header is None or len(cells) != len(header):
+            continue
+        col = dict(zip(header, cells))
+        ticker, company, typ = col.get("Ticker", ""), col.get("Company", ""), col.get("Type", "")
+        shares, value, pct = col.get("Shares", ""), col.get("Value ($M)", ""), col.get("% of Portfolio", "")
         if not re.match(r"^[A-Z]", ticker):
             continue
         value_m = _parse_num(value)
